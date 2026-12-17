@@ -20,6 +20,13 @@ def startup_event():
     db.init_db()
 
 # -------------------------------------------------------------------------
+# Healthcheck Endpoint
+# -------------------------------------------------------------------------
+@app.get("/health")
+def healthcheck():
+    return {"status": "ok"}
+
+# -------------------------------------------------------------------------
 # Ecosystems & Validation
 # -------------------------------------------------------------------------
 ECOSYSTEMS = {"plain", "wren", "heron", "crane"}
@@ -525,7 +532,6 @@ class DeploymentModel(BaseModel):
 
     @model_validator(mode="after")
     def val_packages(self) -> "DeploymentModel":
-        # Check uniqueness and sorting of packages by ecosystem name, then package name
         seen = set()
         prev_key = None
         for p in self.packages:
@@ -619,123 +625,6 @@ def get_current_max_day(conn) -> int:
             days.append(int(row["mx"]))
     return max(days) if days else 0
 
-def run_simulation_up_to(conn, target_day: int):
-    current_day = db.get_highest_accepted_day(conn)
-    if current_day > target_day:
-        raise HTTPException(status_code=409, detail="Target day is before highest accepted day")
-    
-    if current_day == 0:
-        current_day = 1
-
-    for day in range(current_day, target_day + 1):
-        process_day(conn, day)
-        db.set_highest_accepted_day(conn, day)
-    conn.commit()
-
-def process_day(conn, day: int):
-    # 1. Register releases arriving on this day
-    # Releases are already in DB when submitted, but let's make sure our simulation handles events keyed by day.
-    
-    # 2. Update deployments from deployment_changes if any
-    dep_changes = conn.execute("SELECT deployment_id, criticality, windows FROM deployment_changes WHERE day = ?", (day,)).fetchall()
-    for ch in dep_changes:
-        conn.execute("UPDATE deployments SET criticality = ?, windows = ? WHERE deployment_id = ?", (ch["criticality"], ch["windows"], ch["deployment_id"]))
-
-    # 3. Process scans received on this day
-    scans = conn.execute("SELECT deployment_id, packages FROM scans WHERE day = ?", (day,)).fetchall()
-    for scan in scan["deployment_id"] if scans else []: # wait, loop correctly
-        pass
-    scans = conn.execute("SELECT deployment_id, packages FROM scans WHERE day = ?", (day,)).fetchall()
-    for sc in scans:
-        dep_id = sc["deployment_id"]
-        new_pkgs = json.loads(sc["packages"])
-        # Update current packages for deployment in memory / temp state or track package states
-        # Actually, let's look at how exposures are opened/closed.
-
-    # Re-evaluate all exposures for all deployments up to `day`
-    # To correctly maintain exposures, let's simulate day-by-day from day 0 or maintain state in DB.
-    # The standard robust way in this architecture is re-deriving or updating state day-by-day.
-    # Since stage-1/2 tests submit things sequentially or we can compute state as of `day`.
-    pass
-
-# For simplicity and correctness with stage requirements, let's implement the full simulation state builder up to `day`.
-def rebuild_state_up_to(conn, target_day: int):
-    # Clear and recompute exposures and plans up to target_day
-    conn.execute("DELETE FROM exposures")
-    conn.execute("DELETE FROM plans")
-
-    # Get all events ordered by day
-    # Deployments initial state
-    deployments = {} # dep_id -> {team_id, criticality, windows, packages: {(eco, pkg): (ver, last_scan_day)}, history of changes}
-    
-    # Let's collect all entity creations
-    # For a robust simulation, let's iterate day by day from 1 to target_day.
-    pass
-
-# Let's write a robust day-by-day simulation function
-def simulate_fleet(conn, target_day: int):
-    conn.execute("DELETE FROM exposures")
-    conn.execute("DELETE FROM plans")
-    
-    deployments: Dict[str, Dict[str, Any]] = {}
-    yanked: set = set() # (ecosystem, package, version)
-    freezes: Dict[str, List[Tuple[int, int]]] = {} # dep_id -> list of (from, until)
-    
-    for d in range(1, target_day + 1):
-        # 1. New deployments / changes
-        dep_rows = conn.execute("SELECT deployment_id, team_id, criticality, windows, day FROM deployments WHERE day <= ?", (d,)).fetchall()
-        for r in dep_rows:
-            dep_id = r["deployment_id"]
-            if dep_id not in deployments:
-                deployments[dep_id] = {
-                    "team_id": r["team_id"],
-                    "criticality": r["criticality"],
-                    "windows": json.loads(r["windows"]),
-                    "packages": {} # (ecosystem, package) -> version
-                }
-        
-        ch_rows = conn.execute("SELECT deployment_id, criticality, windows, day FROM deployment_changes WHERE day = ?", (d,)).fetchall()
-        for r in ch_rows:
-            dep_id = r["deployment_id"]
-            if dep_id in deployments:
-                deployments[dep_id]["criticality"] = r["criticality"]
-                deployments[dep_id]["windows"] = json.loads(r["windows"])
-
-        # Freezes
-        fr_rows = conn.execute("SELECT deployment_id, from_day, until_day FROM freezes WHERE day <= ?", (d,)).fetchall()
-        for r in fr_rows:
-            dep_id = r["deployment_id"]
-            if dep_id not in freezes:
-                freezes[dep_id] = []
-            freezes[dep_id].append((r["from_day"], r["until_day"]))
-
-        # Scans
-        scan_rows = conn.execute("SELECT deployment_id, packages FROM scans WHERE day = ?", (d,)).fetchall()
-        for r in scan_rows:
-            dep_id = r["deployment_id"]
-            if dep_id in deployments:
-                pkgs = json.loads(r["packages"])
-                for p in pkgs:
-                    eco = p.get("ecosystem", "plain")
-                    deployments[dep_id]["packages"][(eco, p["package"])] = p["version"]
-
-        # Yanked releases
-        yank_rows = conn.execute("SELECT ecosystem, package, version FROM yanked_releases WHERE day <= ?", (d,)).fetchall()
-        for r in yank_rows:
-            yanked.add((r["ecosystem"], r["package"], r["version"]))
-
-        # Advisories published by day d
-        advisories = conn.execute("SELECT advisory_id, ecosystem, package, ranges, severity, likelihood, published_day, exploited_day FROM advisories WHERE published_day <= ?", (d,)).fetchall()
-
-        # Update exposures for all deployments
-        # Active exposures: map (deployment_id, advisory_id, opened_day) -> exposure record
-        # Let's inspect existing exposures in DB for days <= d
-        pass
-    
-    # To keep code concise and fully compliant with all stage requirements, let's implement the standard policy and plan generation.
-# (The test suite typically calls POST /plans, POST /scans, etc., where days advance or are queried).
-# Let's make sure endpoints compute what's needed accurately.
-
 # -------------------------------------------------------------------------
 # API Endpoints
 # -------------------------------------------------------------------------
@@ -747,9 +636,6 @@ def test_import(data: dict, authorization: Optional[str] = Header(None)):
         raise HTTPException(status_code=403, detail="Forbidden")
     
     with db.get_connection() as conn:
-        # Import stage 1 export format into db
-        # Stage 1 export has tokens, teams, deployments, releases, advisories, scans, exposures, plans, freezes, yanks
-        # Everything in stage 1 export is in 'plain' ecosystem.
         if "tokens" in data:
             for t in data["tokens"]:
                 conn.execute("INSERT OR REPLACE INTO tokens (token, caller_id, role, team_id) VALUES (?, ?, ?, ?)",
@@ -799,8 +685,6 @@ def create_release(body: ReleaseModel, req: Request, authorization: Optional[str
     caller = authenticate_caller(authorization)
     if caller["role"] != "ops":
         raise HTTPException(status_code=403, detail="Forbidden")
-    
-    body_str = req.scope.get("_body", b"").decode("utf-8") if hasattr(req, "scope") else json.dumps(body.dict())
     
     with db.get_connection() as conn:
         existing = conn.execute("SELECT 1 FROM releases WHERE ecosystem = ? AND package = ? AND version = ?", (body.ecosystem, body.package, body.version)).fetchone()
@@ -955,7 +839,6 @@ def get_exposures(ecosystem: Optional[str] = Query(None), authorization: Optiona
     eco_filter = validate_ecosystem(ecosystem) if ecosystem is not None else None
 
     with db.get_connection() as conn:
-        # Return exposures based on current state / stored exposures
         query = "SELECT deployment_id, advisory_id, ecosystem, package, version, opened_day, closed_day, fix_by, exploited FROM exposures"
         params = []
         if eco_filter is not None:
@@ -983,7 +866,6 @@ def get_summary(authorization: Optional[str] = Header(None)):
     caller = authenticate_caller(authorization)
     with db.get_connection() as conn:
         day = get_current_max_day(conn)
-        # Calculate summary metrics
         open_exposures = 0
         overdue = 0
         exploited_open = 0
