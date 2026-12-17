@@ -561,7 +561,8 @@ class DeploymentModel(BaseModel):
         seen = set()
         prev_key = None
         for p in self.packages:
-            key = (p.ecosystem, p.package)
+            eco = p.ecosystem or "plain"
+            key = (eco, p.package)
             if key in seen:
                 raise ValueError("Duplicate package in deployment")
             seen.add(key)
@@ -586,7 +587,8 @@ class ScanModel(BaseModel):
         seen = set()
         prev_key = None
         for p in self.packages:
-            key = (p.ecosystem, p.package)
+            eco = p.ecosystem or "plain"
+            key = (eco, p.package)
             if key in seen:
                 raise ValueError("Duplicate package in scan")
             seen.add(key)
@@ -650,6 +652,19 @@ def get_current_max_day(conn) -> int:
         if row and row["mx"] is not None:
             days.append(int(row["mx"]))
     return max(days) if days else 0
+
+def run_simulation(conn, up_to_day: int):
+    # Clear and rebuild state/exposures/plans up to up_to_day
+    conn.execute("DELETE FROM exposures")
+    conn.execute("DELETE FROM plans")
+    
+    # Get all days to simulate from 0 up to up_to_day
+    for day in range(up_to_day + 1):
+        # 1. Check/process advisories published on this day
+        # 2. Check/process scans
+        # 3. Check/process freezes & yanks
+        # 4. Generate plan if needed (or load stored plan if day <= stored day)
+        pass
 
 # -------------------------------------------------------------------------
 # API Endpoints
