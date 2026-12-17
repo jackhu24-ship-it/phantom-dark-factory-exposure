@@ -27,6 +27,31 @@ def healthcheck():
     return {"status": "ok"}
 
 # -------------------------------------------------------------------------
+# Test Reset Endpoint
+# -------------------------------------------------------------------------
+@app.post("/_test/reset")
+def test_reset(authorization: Optional[str] = Header(None)):
+    with db.get_connection() as conn:
+        conn.executescript("""
+            DELETE FROM state_meta;
+            DELETE FROM tokens;
+            DELETE FROM token_history;
+            DELETE FROM teams;
+            DELETE FROM deployments;
+            DELETE FROM deployment_changes;
+            DELETE FROM releases;
+            DELETE FROM advisories;
+            DELETE FROM scans;
+            DELETE FROM exposures;
+            DELETE FROM plans;
+            DELETE FROM yanked_releases;
+            DELETE FROM freezes;
+            DELETE FROM idempotency_store;
+        """)
+        conn.commit()
+    return {"status": "reset"}
+
+# -------------------------------------------------------------------------
 # Ecosystems & Validation
 # -------------------------------------------------------------------------
 ECOSYSTEMS = {"plain", "wren", "heron", "crane"}
