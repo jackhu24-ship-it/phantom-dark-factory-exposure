@@ -31,6 +31,7 @@ def healthcheck():
 # -------------------------------------------------------------------------
 @app.post("/_test/reset")
 def test_reset(authorization: Optional[str] = Header(None)):
+    db.init_db()
     with db.get_connection() as conn:
         conn.executescript("""
             DELETE FROM state_meta;
