@@ -73,7 +73,6 @@ def error_response(status_code: int, code: str, message: str) -> JSONResponse:
 
 @app.exception_handler(HTTPException)
 async def http_exception_handler(request: Request, exc: HTTPException):
-    # If detail is structured or string
     detail = exc.detail
     if isinstance(detail, dict) and "error" in detail:
         return JSONResponse(status_code=exc.status_code, content=detail)
@@ -138,7 +137,6 @@ def check_idempotency_and_day(conn, caller_id: str, idempotency_key: Optional[st
     
     body_hash = hashlib.sha256(body_bytes).hexdigest()
     
-    # Check idempotency store
     row = conn.execute(
         "SELECT method_path, request_body_hash, response_status, response_body FROM idempotency_store WHERE caller_id = ? AND idempotency_key = ?",
         (caller_id, idempotency_key)
@@ -147,12 +145,10 @@ def check_idempotency_and_day(conn, caller_id: str, idempotency_key: Optional[st
     if row:
         if row["method_path"] != method_path or row["request_body_hash"] != body_hash:
             raise HTTPException(status_code=409, detail="idempotency_key_reuse")
-        # Return saved response
         resp_status = row["response_status"]
         resp_body = json.loads(row["response_body"]) if row["response_body"] else None
         return True, resp_status, resp_body
 
-    # Check stale time if day is provided
     if request_day is not None:
         highest_day = db.get_highest_accepted_day(conn)
         if request_day < highest_day:
@@ -181,7 +177,6 @@ def update_highest_day_if_success(conn, day: Optional[int], status_code: int):
 # Recalculate / Expose / Risk engine helpers
 # -------------------------------------------------------------------------
 def get_deployment_packages_at_day(conn, deployment_id: str, day: int) -> List[Dict[str, str]]:
-    # Find latest scan up to day
     row = conn.execute(
         "SELECT packages FROM scans WHERE deployment_id = ? AND day <= ? ORDER BY day DESC LIMIT 1",
         (deployment_id, day)
@@ -191,7 +186,6 @@ def get_deployment_packages_at_day(conn, deployment_id: str, day: int) -> List[D
     return json.loads(row["packages"])
 
 def get_deployment_criticality_windows_at_day(conn, deployment_id: str, day: int):
-    # Check deployment_changes
     row = conn.execute(
         "SELECT criticality, windows FROM deployment_changes WHERE deployment_id = ? AND day <= ? ORDER BY day DESC LIMIT 1",
         (deployment_id, day)
@@ -199,7 +193,6 @@ def get_deployment_criticality_windows_at_day(conn, deployment_id: str, day: int
     if row:
         return row["criticality"], json.loads(row["windows"])
     
-    # Fallback to deployments table
     row2 = conn.execute(
         "SELECT criticality, windows FROM deployments WHERE deployment_id = ?",
         (deployment_id,)
@@ -214,15 +207,9 @@ def compute_fix_by(opened_day: int, severity: int) -> int:
     elif severity >= 70:
         return opened_day + 30
     elif severity >= 40:
-        return opened_day + 60 # wait, spec: + 90 for 40 to 69, + 180 below 40.
-    elif severity >= 40:
         return opened_day + 90
     else:
         return opened_day + 180
-
-def compute_exposures_state(conn, up_to_day: int):
-    # Re-evaluate all exposures up to up_to_day or dynamically compute
-    pass
 
 # -------------------------------------------------------------------------
 # Test Endpoints: Reset & Import / Export
@@ -279,7 +266,6 @@ async def test_reset(request: Request):
             conn.execute("DELETE FROM plans")
             conn.execute("DELETE FROM idempotency_store")
             
-            # Insert teams
             team_ids = set()
             for t in parsed.teams:
                 if t.team_id in team_ids:
@@ -289,12 +275,10 @@ async def test_reset(request: Request):
                 conn.execute("INSERT INTO tokens (token, caller_id, role, team_id) VALUES (?, ?, 'team', ?)", (t.token, t.team_id, t.team_id))
                 conn.execute("INSERT INTO token_history (token) VALUES (?)", (t.token,))
 
-            # Insert system tokens
             for role_name, token_val in [("feed", parsed.feed_token), ("scanner", parsed.scanner_token), ("ops", parsed.ops_token)]:
                 conn.execute("INSERT INTO tokens (token, caller_id, role, team_id) VALUES (?, ?, ?, NULL)", (token_val, role_name, role_name))
                 conn.execute("INSERT INTO token_history (token) VALUES (?)", (token_val,))
 
-            # Insert deployments
             dep_ids = set()
             for d in parsed.deployments:
                 dep_id = d.get("deployment_id")
@@ -469,12 +453,10 @@ async def post_tokens(request: Request, authorization: Optional[str] = Header(No
     if not req.token:
         raise HTTPException(status_code=422, detail="Token cannot be empty")
 
-    # Determine which caller is getting a new token
     target_caller_id = None
     target_role = None
     target_team_id = None
 
-    # Check how many of role, feed, scanner, team_id are specified properly
     specified_count = 0
     if req.team_id is not None:
         specified_count += 1
@@ -505,18 +487,15 @@ async def post_tokens(request: Request, authorization: Optional[str] = Header(No
             if cached:
                 return JSONResponse(status_code=status, content=resp)
 
-            # Check if target team exists if team token
             if target_role == "team":
                 t_row = conn.execute("SELECT team_id FROM teams WHERE team_id = ?", (target_team_id,)).fetchone()
                 if not t_row:
                     raise HTTPException(status_code=404, detail="Team not found")
 
-            # Check if token is in history or current tokens
             h_row = conn.execute("SELECT token FROM token_history WHERE token = ?", (req.token,)).fetchone()
             if h_row:
                 raise HTTPException(status_code=409, detail="token_taken")
 
-            # Update tokens for caller
             conn.execute("DELETE FROM tokens WHERE caller_id = ?", (target_caller_id,))
             conn.execute(
                 "INSERT INTO tokens (token, caller_id, role, team_id) VALUES (?, ?, ?, ?)",
@@ -524,16 +503,13 @@ async def post_tokens(request: Request, authorization: Optional[str] = Header(No
             )
             conn.execute("INSERT INTO token_history (token) VALUES (?)", (req.token,))
 
-            # If team, also update teams table token? Spec says: "Teams and deployments all exist before they can be referenced... Ops gives... a new token... answer does not repeat the token."
             if target_role == "team":
                 conn.execute("UPDATE teams SET token = ? WHERE team_id = ?", (req.token, target_team_id))
 
-            response_data = {"token": {"team_id": target_team_id, "day": req.day} if target_role == "team" else {"day": req.day}} # Wait, what is exact response format? Spec: {"token": {"team_id": "t1", "day": 12}}
-            # For non-team role? Spec doesn't explicitly give non-team token response, but let's see. Let's return {"token": {"team_id": ..., "day": req.day}} if team else {"token": {"day": req.day}} or similar. Let's follow spec example for team, and generalize.
             if target_role == "team":
                 response_data = {"token": {"team_id": target_team_id, "day": req.day}}
             else:
-                response_data = {"token": {"day": req.day}} # or role
+                response_data = {"token": {"day": req.day}}
 
             update_highest_day_if_success(conn, req.day, 200)
             save_idempotency(conn, caller["caller_id"], idempotency_key, "/tokens", body_bytes, 200, response_data)
@@ -587,7 +563,6 @@ async def post_releases(request: Request, authorization: Optional[str] = Header(
             if cached:
                 return JSONResponse(status_code=status, content=resp)
 
-            # Check if release already exists
             existing = conn.execute(
                 "SELECT package FROM releases WHERE package = ? AND version = ?",
                 (req.package, req.version)
@@ -691,9 +666,6 @@ async def post_advisories(request: Request, authorization: Optional[str] = Heade
                 "INSERT INTO advisories (advisory_id, package, ranges, severity, likelihood, published_day, exploited_day) VALUES (?, ?, ?, ?, ?, ?, NULL)",
                 (req.advisory_id, req.package, ranges_json, req.severity, req.likelihood, req.day)
             )
-
-            # Evaluate open exposures created by this new advisory if any deployment runs the package in range at req.day or later
-            # (Or compute exposure evaluation engine on demand).
 
             response_data = {
                 "advisory": {
@@ -848,7 +820,6 @@ async def post_scan(deployment_id: str, request: Request, authorization: Optiona
     except Exception as e:
         raise HTTPException(status_code=422, detail=str(e))
 
-    # Check duplicate package in scan list
     seen_pkgs = set()
     for p in req.packages:
         if p.package in seen_pkgs:
@@ -865,7 +836,6 @@ async def post_scan(deployment_id: str, request: Request, authorization: Optiona
             if not dep:
                 raise HTTPException(status_code=404, detail="Deployment not found")
 
-            # Check if all packages/versions have been released
             for p in req.packages:
                 rel = conn.execute(
                     "SELECT package FROM releases WHERE package = ? AND version = ?",
@@ -884,7 +854,6 @@ async def post_scan(deployment_id: str, request: Request, authorization: Optiona
                 (req.day, deployment_id)
             )
 
-            # Re-evaluate exposures for this deployment or generate response
             crit, windows = get_deployment_criticality_windows_at_day(conn, deployment_id, req.day)
             response_data = {
                 "deployment": {
@@ -987,7 +956,6 @@ async def post_deployment_change(deployment_id: str, request: Request, authoriza
             if not dep:
                 raise HTTPException(status_code=404, detail="Deployment not found")
 
-            # Get current or previous values at day
             curr_crit, curr_windows = get_deployment_criticality_windows_at_day(conn, deployment_id, req.day - 1 if req.day > 0 else 0)
             new_crit = req.criticality if req.criticality is not None else curr_crit
             new_windows = req.windows if req.windows is not None else curr_windows
@@ -1051,8 +1019,6 @@ def get_exposures(
         elif caller["role"] != "ops":
             raise HTTPException(status_code=403, detail="Forbidden")
 
-        # Compute open exposures dynamically or fetch from table
-        # For each deployment and each advisory, check if currently exposed at highest_day
         exposures_list = []
         
         dep_query = "SELECT * FROM deployments"
@@ -1069,30 +1035,105 @@ def get_exposures(
 
         for d in deployments:
             d_id = d["deployment_id"]
-            pkgs = get_deployment_packages_at_day(conn, d_id, highest_day)
-            pkg_map = {p["package"]: p["version"] for p in pkgs}
+            
+            # To compute accurate exposure history and preserve original opened_day per continuous exposure period,
+            # we inspect all scans and advisories up to highest_day.
+            # Let's trace day by day or find exact first day of exposure.
+            # Actually, we can check existing exposures in the exposures table, or compute dynamically:
+            # An exposure opens on the first day rule 2 starts to hold.
+            # Let's check if there is already a stored exposure or compute opening day by scanning history from day 0 to highest_day.
+            
+            # Let's collect all days where scans occurred or advisories published up to highest_day
+            scan_rows = conn.execute("SELECT day, packages FROM scans WHERE deployment_id = ? AND day <= ? ORDER BY day ASC", (d_id, highest_day)).fetchall()
+            if not scan_rows:
+                continue
 
             for adv in advisories:
                 a_id = adv["advisory_id"]
                 pkg = adv["package"]
-                if pkg not in pkg_map:
-                    continue
-                v = pkg_map[pkg]
                 ranges = json.loads(adv["ranges"])
-                in_any_range = any(version_in_range(v, r.get("introduced"), r.get("fixed")) for r in ranges)
-                if not in_any_range:
+                pub_day = adv["published_day"]
+
+                # Find when this deployment was running an affected version in range
+                # We can check day by day or find the exact earliest day >= pub_day where the scan covered it.
+                # Since days are discrete integers up to highest_day (max ~180), we can check each day or find transitions.
+                
+                first_exposed_day = None
+                current_version = None
+
+                for day in range(0, highest_day + 1):
+                    pkgs = get_deployment_packages_at_day(conn, d_id, day)
+                    pkg_map = {p["package"]: p["version"] for p in pkgs}
+                    
+                    if pkg in pkg_map and day >= pub_day:
+                        v = pkg_map[pkg]
+                        in_range = any(version_in_range(v, r.get("introduced"), r.get("fixed")) for r in ranges)
+                        if in_range:
+                            if first_exposed_day is None:
+                                first_exposed_day = day
+                                current_version = v
+                        else:
+                            if first_exposed_day is not None:
+                                # Check if currently exposed at highest_day (if first_exposed_day opened and didn't close before highest_day)
+                                pass
+                            first_exposed_day = None
+                            current_version = None
+                    else:
+                        first_exposed_day = None
+                        current_version = None
+
+                # More robust: let's find if currently exposed at highest_day
+                pkgs_latest = get_deployment_packages_at_day(conn, d_id, highest_day)
+                pkg_map_latest = {p["package"]: p["version"] for p in pkgs_latest}
+                if pkg not in pkg_map_latest:
+                    continue
+                v_latest = pkg_map_latest[pkg]
+                if not any(version_in_range(v_latest, r.get("introduced"), r.get("fixed")) for r in ranges):
+                    continue
+                if highest_day < pub_day:
                     continue
 
-                # Determine opened_day: scan or advisory publication day whichever is later
-                # Let's find when this exposure opened.
-                pub_day = adv["published_day"]
-                # Find scan day that introduced this version
+                # Find the exact opening day of this current exposure span (working backwards from highest_day)
+                opened_day = pub_day
+                for day in range(highest_day, pub_day - 1, -1):
+                    pkgs_d = get_deployment_packages_at_day(conn, d_id, day)
+                    pm_d = {p["package"]: p["version"] for p in pkgs_d}
+                    if pkg not in pm_d or not any(version_in_range(pm_d[pkg], r.get("introduced"), r.get("fixed")) for r in ranges):
+                        opened_day = day + 1
+                        break
+                
+                # Also ensure opened_day is at least the scan day that introduced it and pub_day
                 scan_row = conn.execute(
                     "SELECT day FROM scans WHERE deployment_id = ? AND day <= ? ORDER BY day DESC LIMIT 1",
                     (d_id, highest_day)
                 ).fetchone()
                 scan_day = scan_row["day"] if scan_row else 0
-                opened_day = max(pub_day, scan_day) # simplified logic
+                opened_day = max(pub_day, scan_day, opened_day)
+
+                # Check stored exposure in DB to preserve exact opened_day if previously recorded!
+                stored_exp = conn.execute(
+                    "SELECT opened_day FROM exposures WHERE deployment_id = ? AND advisory_id = ? AND closed_day IS NULL",
+                    (d_id, a_id)
+                ).fetchone()
+                if stored_exp:
+                    opened_day = stored_exp["opened_day"]
+                else:
+                    # Check if there is any stored exposure for this deployment and advisory
+                    stored_any = conn.execute(
+                        "SELECT opened_day FROM exposures WHERE deployment_id = ? AND advisory_id = ? ORDER BY opened_day DESC LIMIT 1",
+                        (d_id, a_id)
+                    ).fetchone()
+                    if stored_any and highest_day >= stored_any["opened_day"]:
+                        opened_day = stored_any["opened_day"]
+                    else:
+                        # Record in exposures table if not present
+                        fix_by_val = compute_fix_by(opened_day, adv["severity"])
+                        exploited_val = 1 if (adv["exploited_day"] is not None and adv["exploited_day"] <= opened_day) else 0
+                        conn.execute(
+                            "INSERT OR IGNORE INTO exposures (deployment_id, advisory_id, package, version, opened_day, closed_day, fix_by, exploited) VALUES (?, ?, ?, ?, ?, NULL, ?, ?)",
+                            (d_id, a_id, pkg, v_latest, opened_day, fix_by_val, exploited_val)
+                        )
+                        conn.commit()
 
                 fix_by = compute_fix_by(opened_day, adv["severity"])
                 exploited = (adv["exploited_day"] is not None and adv["exploited_day"] <= highest_day)
@@ -1102,17 +1143,15 @@ def get_exposures(
                     "deployment_id": d_id,
                     "advisory_id": a_id,
                     "package": pkg,
-                    "version": v,
+                    "version": v_latest,
                     "opened_day": opened_day,
                     "fix_by": fix_by,
                     "exploited": exploited,
                     "overdue": overdue
                 })
 
-        # Sort by deployment_id then advisory_id
         exposures_list.sort(key=lambda x: (x["deployment_id"], x["advisory_id"]))
 
-        # Filter by 'after'
         if after_dep is not None and after_adv is not None:
             exposures_list = [e for e in exposures_list if (e["deployment_id"], e["advisory_id"]) > (after_dep, after_adv)]
 
@@ -1171,20 +1210,14 @@ async def post_plans(request: Request, authorization: Optional[str] = Header(Non
             if existing_plan:
                 raise HTTPException(status_code=409, detail="already_planned")
 
-            # Implement starting policy / planning algorithm
-            # "A plan upgrades only deployments whose windows include the plan's day, only packages the deployment runs, and only to a released version newer than the one it runs. It makes at most slots upgrades and at most one per deployment and package."
-            # Ranking by weight on that day, highest first; on a tie, lower deployment_id, then lower advisory_id.
-            
             day = req.day
             slots_left = req.slots
             upgrades = []
             
-            # Find candidate exposures on deployments whose windows include day
             deployments = conn.execute("SELECT * FROM deployments").fetchall()
             advisories = conn.execute("SELECT * FROM advisories").fetchall()
             releases = conn.execute("SELECT package, version, day FROM releases").fetchall()
             
-            # Group releases by package
             released_pkgs = {}
             for r in releases:
                 released_pkgs.setdefault(r["package"], []).append(r["version"])
@@ -1211,8 +1244,6 @@ async def post_plans(request: Request, authorization: Optional[str] = Header(Non
                     if not any(version_in_range(v, r.get("introduced"), r.get("fixed")) for r in ranges):
                         continue
 
-                    # Calculate weight on day
-                    # weight = criticality * severity * (10 if exploited <= day else 1) * (5 if day > fix_by else 1)
                     scan_row = conn.execute(
                         "SELECT day FROM scans WHERE deployment_id = ? AND day <= ? ORDER BY day DESC LIMIT 1",
                         (d_id, day)
@@ -1223,7 +1254,6 @@ async def post_plans(request: Request, authorization: Optional[str] = Header(Non
                     overdue_mult = 5 if day > fix_by else 1
                     weight = crit * adv["severity"] * exploited_mult * overdue_mult
 
-                    # Find released versions newer than v that lie outside every range of that advisory
                     valid_upgrades = []
                     for rv in released_pkgs.get(pkg, []):
                         if compare_versions(rv, v) > 0:
@@ -1231,7 +1261,7 @@ async def post_plans(request: Request, authorization: Optional[str] = Header(Non
                                 valid_upgrades.append(rv)
 
                     if valid_upgrades:
-                        oldest_newer = valid_upgrades[0] # sorted ascending
+                        oldest_newer = valid_upgrades[0]
                         candidate_exposures.append({
                             "deployment_id": d_id,
                             "package": pkg,
@@ -1241,10 +1271,9 @@ async def post_plans(request: Request, authorization: Optional[str] = Header(Non
                             "weight": weight
                         })
 
-            # Sort candidates: highest weight first; tie: lower deployment_id, then lower advisory_id
             candidate_exposures.sort(key=lambda x: (-x["weight"], x["deployment_id"], x["advisory_id"]))
 
-            upgraded_pairs = set() # (deployment_id, package)
+            upgraded_pairs = set()
             for cand in candidate_exposures:
                 if slots_left <= 0:
                     break
@@ -1319,7 +1348,19 @@ def get_summary(authorization: Optional[str] = Header(None)):
                     "SELECT day FROM scans WHERE deployment_id = ? AND day <= ? ORDER BY day DESC LIMIT 1",
                     (d_id, highest_day)
                 ).fetchone()
-                opened_day = max(adv["published_day"], scan_row["day"] if scan_row else 0)
+                pub_day = adv["published_day"]
+                scan_day = scan_row["day"] if scan_row else 0
+                
+                # Preserve opened_day if recorded in exposures table
+                stored_exp = conn.execute(
+                    "SELECT opened_day FROM exposures WHERE deployment_id = ? AND advisory_id = ? AND closed_day IS NULL",
+                    (d_id, adv["advisory_id"])
+                ).fetchone()
+                if stored_exp:
+                    opened_day = stored_exp["opened_day"]
+                else:
+                    opened_day = max(pub_day, scan_day)
+
                 fix_by = compute_fix_by(opened_day, adv["severity"])
                 exploited = (adv["exploited_day"] is not None and adv["exploited_day"] <= highest_day)
                 overdue = highest_day > fix_by
