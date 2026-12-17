@@ -1,6 +1,5 @@
 import sqlite3
 import threading
-import json
 from contextlib import contextmanager
 
 DB_PATH = "/data/service.db"

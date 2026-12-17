@@ -1042,7 +1042,7 @@ def get_dashboard():
                         <td data-testid="exposure-${ex.deployment_id}/${ex.advisory_id}-package">${ex.ecosystem} ${ex.package}</td>
                         <td data-testid="exposure-${ex.deployment_id}/${ex.advisory_id}-version">${ex.version}</td>
                         <td data-testid="exposure-${ex.deployment_id}/${ex.advisory_id}-due">${ex.fix_by}</td>
-                        <td data-testid="exposure-{ex.deployment_id}/${ex.advisory_id}-state">${state}</td>
+                        <td data-testid="exposure-${ex.deployment_id}/${ex.advisory_id}-state">${state}</td>
                     `;
                     tbody.appendChild(tr);
                 });
